@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, within, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, within, fireEvent, waitFor, act } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import LogList from "./LogList";
 import { getDNSLogs, getGroups, getServers } from "../../api";
@@ -79,4 +79,27 @@ test("默认组展示隐式成员，并排除禁用、其他节点和显式排�
     expect(screen.queryByText(ip)).not.toBeInTheDocument();
   }
   expect(within(row).queryByText("无配置服务器")).not.toBeInTheDocument();
+});
+
+
+test("从第 2 页提交时间筛选只查询第 1 页，且忽略迟到的旧响应", async () => {
+  let resolveOldPage;
+  getDNSLogs.mockClear()
+    .mockResolvedValueOnce({ data: { total: 33, logs: [] } })
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveOldPage = resolve; }))
+    .mockResolvedValue({ data: { total: 1, logs: [] } });
+  render(<LogList nodeId={1} />);
+  fireEvent.click(await screen.findByTitle("2"));
+  expect(getDNSLogs).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 }));
+
+  // 快捷时间走同一个搜索入口，并由实际 RangePicker 显示选中的时间。
+  fireEvent.click(screen.getByRole("button", { name: "5分钟" }));
+  await waitFor(() => expect(getDNSLogs).toHaveBeenLastCalledWith(expect.objectContaining({
+    page: 1, start_time: expect.any(String), end_time: expect.any(String),
+  })));
+  expect(screen.getByPlaceholderText("开始时间")).not.toHaveValue("");
+  await act(async () => resolveOldPage({ data: { total: 33, logs: [] } }));
+  expect(getDNSLogs.mock.calls.map(([params]) => params.page)).toEqual([1, 2, 1]);
+  expect(screen.getAllByText("共 1 条记录").length).toBeGreaterThan(0);
+  expect(screen.queryByText("共 33 条记录")).not.toBeInTheDocument();
 });

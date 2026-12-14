@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   Table,
   Form,
@@ -45,7 +45,8 @@ const LogList = ({ nodeId, nodeName }) => {
     total: 0,
   });
   const [form] = Form.useForm();
-  const [intervalRef, setIntervalRef] = useState(null);
+  const [searchVersion, setSearchVersion] = useState(0);
+  const requestId = useRef(0);
   const [sortInfo, setSortInfo] = useState({
     field: 'timestamp',
     order: 'descend'
@@ -54,8 +55,7 @@ const LogList = ({ nodeId, nodeName }) => {
   useEffect(() => {
     loadGroups();
     loadServers();
-    loadLogs();
-  }, [nodeId, pagination.current, pagination.pageSize, sortInfo.field, sortInfo.order]);
+  }, [nodeId]);
 
   // 加载分组数据
   const loadGroups = async () => {
@@ -77,44 +77,19 @@ const LogList = ({ nodeId, nodeName }) => {
     }
   };
 
-  // 处理自动刷新开关
-  useEffect(() => {
-    if (autoRefresh) {
-      const interval = setInterval(() => {
-        loadLogs(true);
-      }, 30000);
-      setIntervalRef(interval);
-    } else {
-      if (intervalRef) {
-        clearInterval(intervalRef);
-        setIntervalRef(null);
-      }
-    }
-    return () => {
-      if (intervalRef) {
-        clearInterval(intervalRef);
-      }
-    };
-  }, [autoRefresh]);
-
-  useEffect(() => {
-    return () => {
-      if (intervalRef) {
-        clearInterval(intervalRef);
-      }
-    };
-  }, []);
-
-  const loadLogs = async (silent = false) => {
+  const { current, pageSize } = pagination;
+  const { field, order } = sortInfo;
+  const loadLogs = useCallback(async (silent = false) => {
+    const id = ++requestId.current;
     try {
       if (!silent) setLoading(true);
       const values = form.getFieldsValue();
       const params = {
         node_id: nodeId,
-        page: pagination.current,
-        page_size: pagination.pageSize,
-        sort_field: sortInfo.field,
-        sort_order: sortInfo.order === 'descend' ? 'desc' : 'asc',
+        page: current,
+        page_size: pageSize,
+        sort_field: field,
+        sort_order: order === 'descend' ? 'desc' : 'asc',
         ...values,
       };
       if (values.time_range) {
@@ -123,27 +98,38 @@ const LogList = ({ nodeId, nodeName }) => {
         delete params.time_range;
       }
       const response = await getDNSLogs(params);
+      if (id !== requestId.current) return;
       setLogs(response.data.logs || []);
-      setPagination({
-        ...pagination,
-        total: response.data.total,
-      });
+      setPagination((previous) => ({ ...previous, total: response.data.total }));
     } catch (error) {
-      console.error("加载日志失败:", error);
+      if (id === requestId.current) console.error("加载日志失败:", error);
     } finally {
-      if (!silent) setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
-  };
+  }, [nodeId, current, pageSize, field, order, form]);
+
+  useEffect(() => {
+    loadLogs();
+    return () => { requestId.current += 1; };
+  }, [loadLogs, searchVersion]);
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const interval = setInterval(() => loadLogs(true), 30000);
+    return () => clearInterval(interval);
+  }, [autoRefresh, loadLogs, searchVersion]);
+
+  const [selectedQuickRange, setSelectedQuickRange] = useState(null);
 
   const handleSearch = () => {
-    setPagination({ ...pagination, current: 1 });
-    loadLogs();
+    setPagination((previous) => ({ ...previous, current: 1 }));
+    setSearchVersion((previous) => previous + 1);
   };
 
   const handleReset = () => {
     form.resetFields();
-    setPagination({ ...pagination, current: 1 });
-    loadLogs();
+    setSelectedQuickRange(null);
+    handleSearch();
   };
 
   const handleTableChange = (newPagination, filters, sorter) => {
@@ -168,70 +154,14 @@ const LogList = ({ nodeId, nodeName }) => {
     setAutoRefresh(checked);
   };
 
-  // 添加状态来管理当前选中的时间范围
-  const [currentTimeRange, setCurrentTimeRange] = useState(null);
-  const [selectedQuickRange, setSelectedQuickRange] = useState(null);
-
-  // 快速时间选择处理函数
   const handleQuickTimeSelect = (minutes) => {
-    // 如果点击的是当前已选中的按钮，则取消选择
-    if (selectedQuickRange === minutes) {
-      console.log("取消时间范围选择");
-
-      // 清除状态
-      setCurrentTimeRange(null);
-      setSelectedQuickRange(null);
-
-      // 清除表单值
-      form.setFieldsValue({
-        time_range: undefined,
-      });
-
-      // 立即触发搜索
-      setPagination({ ...pagination, current: 1 });
-      setTimeout(() => {
-        loadLogs();
-      }, 100);
-      return;
-    }
-
-    // 否则设置新的时间范围
     const now = dayjs();
-    const start = dayjs().subtract(minutes, "minutes");
-    const timeRange = [start, now];
-
-    // 更新状态
-    setCurrentTimeRange(timeRange);
-    setSelectedQuickRange(minutes);
-
-    // 设置表单值
+    const range = selectedQuickRange === minutes ? null : minutes;
+    setSelectedQuickRange(range);
     form.setFieldsValue({
-      time_range: timeRange,
+      time_range: range === null ? undefined : [now.subtract(range, "minutes"), now],
     });
-
-    // 立即触发搜索
-    setPagination({ ...pagination, current: 1 });
-    setTimeout(() => {
-      loadLogs();
-    }, 100);
-  };
-
-  // 处理RangePicker的变化
-  const handleTimeRangeChange = (dates, dateStrings) => {
-    console.log("时间范围改变:", dates, dateStrings);
-    if (dates && dates.length === 2) {
-      setCurrentTimeRange(dates);
-      setSelectedQuickRange(null); // 清除快速选择状态
-      form.setFieldsValue({
-        time_range: dates,
-      });
-    } else {
-      setCurrentTimeRange(null);
-      setSelectedQuickRange(null);
-      form.setFieldsValue({
-        time_range: undefined,
-      });
-    }
+    handleSearch();
   };
 
   const getQueryTypeTag = (type) => {
@@ -465,8 +395,7 @@ const LogList = ({ nodeId, nodeName }) => {
                 style={{ width: "100%" }}
                 placeholder={["开始时间", "结束时间"]}
                 allowClear={true}
-                value={currentTimeRange}
-                onChange={handleTimeRangeChange}
+                onChange={() => setSelectedQuickRange(null)}
               />
             </Form.Item>
           </Col>
